@@ -1,13 +1,13 @@
 // ==UserScript==
 // @name         check
 // @namespace    hyql-HAUcheckin
-// @version      3.1
+// @version      3.2
 // @description  打卡查询-脚本采用模块化设计,方便自行改动. 改动后请关闭脚本自动更新或删除顶部参数区@updataURL行,避免覆盖修改. 脚本保留部分开发调试代码(注释),改动脚本时可调用(绝对不是我懒得删了🤫)
 // @author       皓月千里
 // @run-at       document-end
 // @match        https://msign.hau.edu.cn/exercise/main
-// @updateURL    https://cdn.jsdelivr.net/gh/1hyql/HAU-ExerciseCheck@v3.2/check.js
-// @downloadURL  https://cdn.jsdelivr.net/gh/1hyql/HAU-ExerciseCheck@v3.2/check.js
+// @updateURL    https://cdn.jsdelivr.net/gh/1hyql/HAU-ExerciseCheck@v3.3/check.js
+// @downloadURL  https://cdn.jsdelivr.net/gh/1hyql/HAU-ExerciseCheck@v3.3/check.js
 // @grant        none
 // ==/UserScript==
 
@@ -79,22 +79,23 @@ function countdown (startTime,duration,remind){
     return time;
 }
 
+//5分钟倒计时
 function morningCountdown(){
     const morningTime = countdown(morning,five,'倒计时结束后二次打卡');
     return morningTime;
-}//5分钟倒计时
-
+}
+//30分钟倒计时
 function kwStartCountdown(){
     const kwStartTime = countdown(kw,thirty,'即将二次打卡');
     return kwStartTime;
-}//30分钟倒计时
-
+}
+//50分钟倒计时
 function kwEndCountdown(){
     const kwEndTime = countdown(kw,fifty,'请前往B点打卡');
     return kwEndTime;
-}//50分钟倒计时
+}
 
-//  输出参数
+// 输出参数
 let morningStatus_forHuman;
 let extraStatus_forHuman;
 if (morningStatus === true){
@@ -123,62 +124,94 @@ function getExtraCountdown() {
 const kwCountdownTime = extraStatus ? getExtraCountdown() : '';
 
 const countdownOne = morningStatus
-    ? `<p>⏱️倒计时: <span id="cdMorning">${morningCountdownTime}</span></p>`
+    ? `<div class="countdown">⏱️ <span id="cdMorning">${morningCountdownTime}</span></div>`
     : '';
 const countdownTwo = extraStatus
-    ? `<p>⏱️倒计时: <span id="cdExtra">${kwCountdownTime}</span></p>`
+    ? `<div class="countdown">⏱️ <span id="cdExtra">${kwCountdownTime}</span></div>`
     : '';
 
-//弹窗
+const morningClass = morningStatus ? 'ok' : 'bad';
+const extraClass = extraStatus ? 'ok' : 'bad';
+
+// 弹窗
 (function () {
-  const mask = document.createElement('div');
-  mask.style.cssText = `
-    position: fixed;
-    top: 0; right: 0; bottom: 0; left: 0;
-    display: none;
-    justify-content: center;
-    align-items: center;
-    background: rgba(0, 0, 0, .5);
-    z-index: 99999;
+  const style = document.createElement('style');
+  style.textContent = `
+    #checkin-mask{
+      position:fixed; inset:0; display:none; justify-content:center; align-items:center;
+      background:rgba(0,0,0,.35); z-index:99999;
+    }
+    #checkin-box{
+      box-sizing:border-box; width:min(460px, calc(100vw - 24px));
+      max-height:86vh; overflow-y:auto; overscroll-behavior:contain;
+      background:#fff; border-radius:14px; padding:20px;
+      box-shadow:0 10px 40px rgba(0,0,0,.3); color:#333;
+      font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;
+      font-size:15px; line-height:1.5; animation:checkinIn .3s ease-out;
+    }
+    @keyframes checkinIn{from{opacity:0;transform:translateY(-24px)}to{opacity:1;transform:translateY(0)}}
+    #checkin-box h1{text-align:center; font-size:19px; margin:0 0 4px;}
+    #checkin-box .updated{text-align:center; color:#9aa0a6; font-size:12px; margin:0 0 16px;}
+    #checkin-box .card{background:#f8f9fa; border-radius:10px; padding:15px; margin-bottom:14px;}
+    #checkin-box h3{margin:0 0 8px; font-size:16px;}
+    #checkin-box p{margin:4px 0; word-break:break-word;}
+    #checkin-box .ok{color:#28a745; font-weight:bold;}
+    #checkin-box .bad{color:#dc3545; font-weight:bold;}
+    #checkin-box .countdown{
+      margin-top:10px; padding:12px; background:#fff3cd; border-radius:8px;
+      text-align:center; font-size:clamp(20px,7vw,26px); font-weight:bold; color:#856404;
+    }
+    #checkin-close{
+      display:block; width:100%; height:44px; margin-top:6px; border:0; border-radius:10px;
+      background:linear-gradient(135deg,#1e80ff,#0b6fe6); color:#fff; font-size:16px;
+      font-weight:600; letter-spacing:1px; cursor:pointer;
+      box-shadow:0 4px 12px rgba(11,111,230,.28); transition:.12s ease;
+    }
+    #checkin-close:hover{filter:brightness(1.08);}
+    #checkin-close:active{transform:scale(.99); filter:brightness(.96);}
   `;
+  document.head.appendChild(style);
+
+  const mask = document.createElement('div');
+  mask.id = 'checkin-mask';
 
   const box = document.createElement('div');
-  box.style.cssText = `
-    background: #fff;
-    color: #222;
-    padding: 24px;
-    border-radius: 10px;
-    font-size: 16px;
-    min-width: 240px;
-    box-shadow: 0 10px 30px rgba(0,0,0,.3);
-  `;
+  box.id = 'checkin-box';
   box.innerHTML = `
     <h1>📋 打卡信息汇总</h1>
-    <p>当前时间: <span id="nowTime">${new Date().toLocaleString()}</span></p>
-    <h2>[早打卡]</h2>
-    <p>今日状态: ${morningStatus_forHuman}</p>
-    <p>📊 成功:${morningSpans[0].textContent} | 剩余:${morningSpans[1].textContent}</p>
-     ${countdownOne}
-    <h2>[课外打卡]</h2>
-    <p>今日状态: ${extraStatus_forHuman}</p>
-    <p>📊 成功:${extraSpans[0].textContent} | 剩余:${extraSpans[1].textContent}</p>
-    ${countdownTwo}
-    <button id="button-close">关闭</button>
+    <p class="updated" id="nowTime">${new Date().toLocaleString()}</p>
+
+    <div class="card">
+      <h3>【早打卡】</h3>
+      <p>今日状态：<span class="${morningClass}">${morningStatus_forHuman}</span></p>
+      <p>📊 成功：<strong>${morningSpans[0].textContent}</strong> 次 ｜ 剩余：<strong>${morningSpans[1].textContent}</strong> 次</p>
+      ${countdownOne}
+    </div>
+
+    <div class="card">
+      <h3>【课外打卡】</h3>
+      <p>今日状态：<span class="${extraClass}">${extraStatus_forHuman}</span></p>
+      <p>📊 成功：<strong>${extraSpans[0].textContent}</strong> 次 ｜ 剩余：<strong>${extraSpans[1].textContent}</strong> 次</p>
+      ${countdownTwo}
+    </div>
+
+    <button id="checkin-close">关闭</button>
   `;
 
   mask.appendChild(box);
   document.body.appendChild(mask);
-
   mask.style.display = 'flex';
 
-  box.querySelector('#button-close').onclick = function () {
+  document.getElementById('checkin-close').onclick = function () {
     mask.style.display = 'none';
   };
 
   mask.addEventListener('click', function (e) {
     if (e.target === mask) mask.style.display = 'none';
-  });//点击空白处(弹窗外遮罩区域)关闭弹窗,不想要的改这里.此处使用e.target === mask进行条件判定,删除即可(づ｡◕‿‿◕｡)づ
+  });
 })();
+
+// 数据刷新
 setInterval(function () {
     const nowEl = document.getElementById('nowTime');
     if (nowEl) nowEl.textContent = new Date().toLocaleString();
