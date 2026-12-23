@@ -1,14 +1,14 @@
 // ==UserScript==
 // @name         check
 // @namespace    hyql-HAUcheckin
-// @version      3.5
+// @version      3.6
 // @description  打卡查询-脚本采用模块化设计,方便自行改动. 改动后请关闭脚本自动更新或删除顶部参数区@updataURL行,避免覆盖修改. 脚本保留部分开发调试代码(注释),改动脚本时可调用(绝对不是我懒得删了🤫)
 // @author       皓月千里
 // @run-at       document-end
 // @match        https://msign.hau.edu.cn/exercise/main
 // @match        https://vpn.hau.edu.cn/*
-// @updateURL    https://cdn.jsdelivr.net/gh/1hyql/HAU-ExerciseCheck@v3.6/check.js
-// @downloadURL  https://cdn.jsdelivr.net/gh/1hyql/HAU-ExerciseCheck@v3.6/check.js
+// @updateURL    https://cdn.jsdelivr.net/gh/1hyql/HAU-ExerciseCheck@v3.7/check.js
+// @downloadURL  https://cdn.jsdelivr.net/gh/1hyql/HAU-ExerciseCheck@v3.7/check.js
 // @grant        none
 // ==/UserScript==
 
