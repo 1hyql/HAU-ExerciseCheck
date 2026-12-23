@@ -1,14 +1,14 @@
 // ==UserScript==
 // @name         check
 // @namespace    AI-HAUcheckin
-// @version      3.0
-// @description   淮大打卡查询
+// @version      3.5
+// @description  打卡查询
 // @author       皓月千里
 // @run-at       document-end
 // @match        https://msign.hau.edu.cn/exercise/main
 // @match        https://vpn.hau.edu.cn/https/webvpn297a18ca01c4ed1fe6327f880b001b1568ee69213fcdbc848e0d35c82bddc76b/exercise/main
-// @updateURL    https://cdn.jsdelivr.net/gh/1hyql/HAU-ExerciseCheck@v3.1/HAUcheckin.js
-// @downloadURL  https://cdn.jsdelivr.net/gh/1hyql/HAU-ExerciseCheck@v3.1/HAUcheckin.js
+// @updateURL    https://cdn.jsdelivr.net/gh/1hyql/HAU-ExerciseCheck@v3.6/HAUcheckin.js
+// @downloadURL  https://cdn.jsdelivr.net/gh/1hyql/HAU-ExerciseCheck@v3.6/HAUcheckin.js
 // @grant        none
 // ==/UserScript==
 
