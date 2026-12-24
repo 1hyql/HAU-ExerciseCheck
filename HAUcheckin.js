@@ -1,14 +1,14 @@
 // ==UserScript==
 // @name         check
 // @namespace    AI-HAUcheckin
-// @version      3.6
+// @version      3.7
 // @description  打卡查询
 // @author       皓月千里
 // @run-at       document-end
 // @match        https://msign.hau.edu.cn/exercise/main
 // @match        https://vpn.hau.edu.cn/https/webvpn297a18ca01c4ed1fe6327f880b001b1568ee69213fcdbc848e0d35c82bddc76b/exercise/main
-// @updateURL    https://cdn.jsdelivr.net/gh/1hyql/HAU-ExerciseCheck@v3.7/HAUcheckin.js
-// @downloadURL  https://cdn.jsdelivr.net/gh/1hyql/HAU-ExerciseCheck@v3.7/HAUcheckin.js
+// @updateURL    https://cdn.jsdelivr.net/gh/1hyql/HAU-ExerciseCheck@v4.1/HAUcheckin.js
+// @downloadURL  https://cdn.jsdelivr.net/gh/1hyql/HAU-ExerciseCheck@v4.1/HAUcheckin.js
 // @grant        none
 // ==/UserScript==
 
@@ -17,11 +17,11 @@
 const POLL_INTERVAL = 1000;
 
 // 运行时状态
-let pollTimer = null;      // 轮询定时器
-let inFlight = false;      // 上一轮请求还没回来 → 跳过本轮，避免请求叠加
-let closed = false;        // 用户已关闭弹窗
-let lastData = null;       // 最近一次成功获取的数据
-let lastError = null;      // 最近一次失败原因
+let pollTimer = null;
+let inFlight = false;
+let closed = false;
+let lastData = null;
+let lastError = null;
 let prevBodyOverflow = null;
 
 const pad2 = n => String(n).padStart(2, '0');
@@ -203,12 +203,11 @@ async function fetchAllData() {
     return { checkin1, checkin2 };
 }
 
-// 实时轮询
 function startPolling() {
     if (pollTimer !== null) return;
     poll();                                  
     pollTimer = setInterval(() => {
-        if (document.hidden) return;            // 页面切到后台时不再打扰服务器
+        if (document.hidden) return;         
         poll();
     }, POLL_INTERVAL);
 }
@@ -246,105 +245,125 @@ function getAllCheckinStatus() {
     document.addEventListener('visibilitychange', onVisibilityChange);
 }
 
-
-// 早晨打卡：5 分钟等待期 + 7:45 硬截止
 function analyzeMorningCheckin(doc) {
     const result = {
         type: 'morning', name: '早打卡',
-        status: '', time: null, countdown: null,
+        status: '', time: null, countdown: null, tag: '',
         message: '', icon: '', color: ''
     };
 
     const times = (doc.querySelector('p.meta')?.textContent || '').match(/\d{2}:\d{2}:\d{2}/g) || [];
+    const distinct = [...new Set(times)];
     const now = new Date();
 
-    if (times.length === 0) {
+    const tagEl = doc.querySelector('.tag.ok, .tag.bad, .tag.quiet');
+    const tagClass = tagEl?.className || '';
+    const tagText = (tagEl?.textContent || '').trim();
+    const isBad = tagClass.includes('bad');
+    const isOk = tagClass.includes('ok');
+    if ((isOk || isBad) && tagText) result.tag = tagText;
+
+    if (distinct.length === 0) {
+        const emptyText = (doc.querySelector('p.empty')?.textContent || '').trim();
         result.currentTime = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
         const beforeStart = now.getHours() < 7 || (now.getHours() === 7 && now.getMinutes() < 40);
         Object.assign(result, beforeStart
-            ? { status: '未打卡', message: '可以前往打卡', icon: '✅', color: '#28a745' }
-            : { status: '今天未打卡', icon: '❌', color: '#dc3545' });
+            ? {
+                status: '未打卡', icon: '⚪', color: '#6c757d',
+                message: emptyText ? `${emptyText}，可以前往打卡` : '可以前往打卡'
+            }
+            : {
+                status: '今天未打卡', icon: '❌', color: '#dc3545',
+                message: emptyText || '今天没有打卡记录'
+            });
         return result;
     }
 
-    if (times.length >= 2) {
-        Object.assign(result, { status: '今日打卡成功', times, icon: '✅', color: '#28a745' });
+    if (!isBad && distinct.length >= 2) {
+        Object.assign(result, { status: '今日打卡成功', times: distinct, icon: '✅', color: '#28a745' });
         return result;
     }
 
-    result.time = times[0];
-    const start = new Date();
-    const [h, m, s] = times[0].split(':').map(Number);
-    start.setHours(h, m, s, 0);
-
+    result.time = distinct[0];
     const nowMs = Date.now();
-    const softTarget = start.getTime() + 5 * 60000;       // 满 5 分钟才能二次打卡(记不得有没有这个规定了)
     const hard = new Date();
     hard.setHours(7, 45, 0, 0);             
     const hardTarget = hard.getTime();
 
+    const invalidNote = isBad
+        ? `⚠️ 站点判定「${escapeHtml(tagText || '无效')}」，这次打卡不算，需要重新打卡`
+        : '';
+
     if (nowMs >= hardTarget) {
         Object.assign(result, {
-            status: '今日打卡失败', message: '7:45 前未完成二次打卡',
+            status: '今日打卡失败',
+            message: isBad ? '打卡被判定无效，且已过 7:45' : '7:45 前未完成二次打卡',
             icon: '❌', color: '#dc3545'
         });
         return result;
     }
 
-    if (nowMs < softTarget) {
-        Object.assign(result, {
-            status: '等待二次打卡', icon: '⏱️', color: '#ffc107',
-            countdown: { softTarget, targetTime: hardTarget },
-            message: '倒计时结束后完成二次打卡（7:45 截止）'
-        });
-    } else {
-        Object.assign(result, {
-            status: '可二次打卡', icon: '⏱️', color: '#fd7e14',
-            countdown: { softTarget: null, targetTime: hardTarget },
-            message: '请在 7:45 前完成二次打卡'
-        });
-    }
+    Object.assign(result, {
+        status: isBad ? '打卡无效·待二次打卡' : '待二次打卡',
+        icon: isBad ? '⚠️' : '⏱️', color: '#fd7e14',
+        countdown: { targetTime: hardTarget },
+        message: [invalidNote, '早打卡规定 7:45 前完成'].filter(Boolean).join('<br>')
+    });
     return result;
 }
 
-// 课外打卡：30 分钟等待期 + 50 分钟硬截止
 function analyzeExtraCheckin(doc) {
     const result = {
         type: 'extra', name: '课外打卡',
-        status: '', time: null, countdown: null,
+        status: '', time: null, countdown: null, tag: '',
         message: '', icon: '', color: ''
     };
 
-    const statusClass = doc.querySelector('.tag.ok, .tag.bad')?.className || '';
+    const tagEl = doc.querySelector('.tag.ok, .tag.bad, .tag.quiet');
+    const statusClass = tagEl?.className || '';
+    const tagText = (tagEl?.textContent || '').trim();
+    const isBad = statusClass.includes('bad');
+    const isOk = statusClass.includes('ok');
+
+    if ((isOk || isBad) && tagText) result.tag = tagText;
+
+    const times = (doc.querySelector('p.meta')?.textContent || '').match(/\d{2}:\d{2}:\d{2}/g) || [];
+
+    const distinct = [...new Set(times)];
+
+    if (distinct.length === 0) {
+        const emptyText = (doc.querySelector('p.empty')?.textContent || '').trim();
+        Object.assign(result, {
+            status: '未打卡', icon: '⚪', color: '#6c757d',
+            message: emptyText
+        });
+        return result;
+    }
 
     const whenText = doc.querySelector('.when')?.textContent.trim() || '';
     const dateMatch = whenText.match(/\d{4}-\d{2}-\d{2}/);
     result.date = dateMatch ? dateMatch[0] : (whenText || '无数据');
 
-    const times = (doc.querySelector('p.meta')?.textContent || '').match(/\d{2}:\d{2}:\d{2}/g) || [];
-
-    if (times.length === 0) {
-        Object.assign(result, { status: '未打卡', icon: '⚪', color: '#6c757d' });
+    if (!isBad && distinct.length >= 2) {
+        Object.assign(result, { status: '打卡成功', times: distinct, icon: '✅', color: '#28a745' });
         return result;
     }
 
-    if (statusClass.includes('ok') || times.length >= 2) {
-        Object.assign(result, { status: '打卡成功', times, icon: '✅', color: '#28a745' });
-        return result;
-    }
-
-    result.time = times[0];
+    result.time = distinct[0];
     const start = new Date();
-    const [h, m, s] = times[0].split(':').map(Number);
+    const [h, m, s] = distinct[0].split(':').map(Number);
     start.setHours(h, m, s, 0);
 
     const nowMs = Date.now();
-    const softTarget = start.getTime() + 30 * 60000;   // 30 分钟外才能二次打卡
-    const hardTarget = start.getTime() + 50 * 60000;   // 50 分钟未二次打卡 = 失败
+    const softTarget = start.getTime() + 30 * 60000;
+    const hardTarget = start.getTime() + 50 * 60000;
+    const invalidNote = isBad
+        ? `⚠️ 站点判定「${escapeHtml(tagText || '无效')}」，这次打卡不算`
+        : '';
 
     if (nowMs >= hardTarget) {
         Object.assign(result, {
-            status: '今日打卡失败', message: '明天再来吧',
+            status: '今日打卡失败', message: isBad ? '打卡被判定无效，且已超时' : '明天再来吧',
             icon: '❌', color: '#dc3545'
         });
         return result;
@@ -352,15 +371,15 @@ function analyzeExtraCheckin(doc) {
 
     if (nowMs < softTarget) {
         Object.assign(result, {
-            status: '待二次打卡', icon: '⏱️', color: '#ffc107',
+            status: isBad ? '无效·待二次打卡' : '待二次打卡', icon: '⏱️', color: '#ffc107',
             countdown: { softTarget, targetTime: hardTarget },
-            message: '倒计时结束后前往二次打卡'
+            message: [invalidNote, '倒计时结束后前往二次打卡'].filter(Boolean).join('<br>')
         });
     } else {
         Object.assign(result, {
-            status: '即将超时', icon: '⚠️', color: '#fd7e14',
+            status: isBad ? '无效·即将超时' : '即将超时', icon: '⚠️', color: '#fd7e14',
             countdown: { softTarget: null, targetTime: hardTarget },
-            message: '请在倒计时结束前完成二次打卡'
+            message: [invalidNote, '请在倒计时结束前完成二次打卡'].filter(Boolean).join('<br>')
         });
     }
     return result;
@@ -451,6 +470,10 @@ function generateCheckinHTML(checkin) {
 
     if (checkin.times && checkin.times.length >= 2) {
         html += `<p style="color: #666;">🕐 时间: <strong>${checkin.times[0]} - ${checkin.times[1]}</strong></p>`;
+    }
+
+    if (checkin.tag) {
+        html += `<p style="color: #666;">🏷️ 站点判定: <strong>${escapeHtml(checkin.tag)}</strong></p>`;
     }
 
     html += `<p style="color: ${checkin.color}; font-weight: bold;">
