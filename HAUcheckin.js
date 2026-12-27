@@ -1,14 +1,14 @@
 // ==UserScript==
 // @name         check
 // @namespace    AI-HAUcheckin
-// @version      3.7
+// @version      4.1
 // @description  打卡查询
 // @author       皓月千里
 // @run-at       document-end
 // @match        https://msign.hau.edu.cn/exercise/main
 // @match        https://vpn.hau.edu.cn/https/webvpn297a18ca01c4ed1fe6327f880b001b1568ee69213fcdbc848e0d35c82bddc76b/exercise/main
-// @updateURL    https://cdn.jsdelivr.net/gh/1hyql/HAU-ExerciseCheck@v4.1/HAUcheckin.js
-// @downloadURL  https://cdn.jsdelivr.net/gh/1hyql/HAU-ExerciseCheck@v4.1/HAUcheckin.js
+// @updateURL    https://cdn.jsdelivr.net/gh/1hyql/HAU-ExerciseCheck@v4.2/HAUcheckin.js
+// @downloadURL  https://cdn.jsdelivr.net/gh/1hyql/HAU-ExerciseCheck@v4.2/HAUcheckin.js
 // @grant        none
 // ==/UserScript==
 
@@ -25,6 +25,18 @@ let lastError = null;
 let prevBodyOverflow = null;
 
 const pad2 = n => String(n).padStart(2, '0');
+
+// 把「今天 6:00」这类时间点换算成时间戳（用分钟数表示）
+function atToday(minutes) {
+    const d = new Date();
+    d.setHours(Math.floor(minutes / 60), minutes % 60, 0, 0);
+    return d.getTime();
+}
+
+// 2026-12-25 这种格式，用于和历史页的 .when 比对
+function ymd(date) {
+    return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+}
 
 function escapeHtml(s) {
     return String(s).replace(/[&<>"']/g, c => ({
@@ -200,7 +212,34 @@ async function fetchAllData() {
     checkin2.success = spans2[0]?.textContent || '0';
     checkin2.remain = spans2[1]?.textContent || '0';
 
+    // 历史统计可能已经算上今天了，先比对历史页里有没有今天的日期再决定加不加
+    countToday(checkin1, historyDoc);
+    countToday(checkin2, kwHistoryDoc);
+
     return { checkin1, checkin2 };
+}
+
+// 今天成功了、但历史页里还没有今天 → 成功 +1，剩余 -1
+function countToday(checkin, historyDoc) {
+    if (checkin.status !== '打卡成功') return;
+
+    const success = parseInt(checkin.success, 10);
+    const remain = parseInt(checkin.remain, 10);
+    if (Number.isNaN(success) || Number.isNaN(remain)) return;
+
+    // 历史页结构：<div class="rec"><p class="when">2026-12-25</p>…，最新在最上面
+    const today = ymd(new Date());
+    const hasToday = [...historyDoc.querySelectorAll('.rec .when')]
+        .some(el => (el.textContent || '').trim() === today);
+
+    if (hasToday) {
+        checkin.historyHasToday = true;   // 站点已经算过今天，不再 +1
+        return;
+    }
+
+    checkin.success = String(success + 1);
+    checkin.remain = String(Math.max(0, remain - 1));   // 剩余不会减成负数
+    checkin.todayCounted = true;
 }
 
 function startPolling() {
@@ -245,143 +284,89 @@ function getAllCheckinStatus() {
     document.addEventListener('visibilitychange', onVisibilityChange);
 }
 
+// 早打卡：6:00 - 7:45
+const MORNING_WINDOW = { start: 6 * 60, end: 7 * 60 + 45, label: '7:45', from: '6:00' };
+
 function analyzeMorningCheckin(doc) {
     const result = {
         type: 'morning', name: '早打卡',
-        status: '', time: null, countdown: null, tag: '',
+        status: '', time: null, countdown: null, times: null,
         message: '', icon: '', color: ''
     };
 
-    const times = (doc.querySelector('p.meta')?.textContent || '').match(/\d{2}:\d{2}:\d{2}/g) || [];
-    const distinct = [...new Set(times)];
-    const now = new Date();
-
-    const tagEl = doc.querySelector('.tag.ok, .tag.bad, .tag.quiet');
-    const tagClass = tagEl?.className || '';
-    const tagText = (tagEl?.textContent || '').trim();
-    const isBad = tagClass.includes('bad');
-    const isOk = tagClass.includes('ok');
-    if ((isOk || isBad) && tagText) result.tag = tagText;
-
-    if (distinct.length === 0) {
-        const emptyText = (doc.querySelector('p.empty')?.textContent || '').trim();
-        result.currentTime = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
-        const beforeStart = now.getHours() < 7 || (now.getHours() === 7 && now.getMinutes() < 40);
-        Object.assign(result, beforeStart
-            ? {
-                status: '未打卡', icon: '⚪', color: '#6c757d',
-                message: emptyText ? `${emptyText}，可以前往打卡` : '可以前往打卡'
-            }
-            : {
-                status: '今天未打卡', icon: '❌', color: '#dc3545',
-                message: emptyText || '今天没有打卡记录'
-            });
-        return result;
-    }
-
-    if (!isBad && distinct.length >= 2) {
-        Object.assign(result, { status: '今日打卡成功', times: distinct, icon: '✅', color: '#28a745' });
-        return result;
-    }
-
-    result.time = distinct[0];
+    const rawTimes = (doc.querySelector('p.meta')?.textContent || '').match(/\d{2}:\d{2}:\d{2}/g) || [];
+    const times = [...new Set(rawTimes)];          // 两次时间相同 = 第一次打卡
     const nowMs = Date.now();
-    const hard = new Date();
-    hard.setHours(7, 45, 0, 0);             
-    const hardTarget = hard.getTime();
+    const startMs = atToday(MORNING_WINDOW.start);
+    const endMs = atToday(MORNING_WINDOW.end);
+    const inWindow = nowMs >= startMs && nowMs < endMs;
+    const deadline = inWindow ? { targetTime: endMs, caption: `${MORNING_WINDOW.label} 截止` } : null;
 
-    const invalidNote = isBad
-        ? `⚠️ 站点判定「${escapeHtml(tagText || '无效')}」，这次打卡不算，需要重新打卡`
-        : '';
+    // 只有三种状态：未打卡 / 打过一次卡 / 打卡成功
+    if (times.length >= 2) {
+        Object.assign(result, { status: '打卡成功', times, icon: '✅', color: '#28a745' });
+        return result;
+    }
 
-    if (nowMs >= hardTarget) {
+    if (times.length === 1) {
         Object.assign(result, {
-            status: '今日打卡失败',
-            message: isBad ? '打卡被判定无效，且已过 7:45' : '7:45 前未完成二次打卡',
-            icon: '❌', color: '#dc3545'
+            status: '打过一次卡', time: times[0], icon: '⏱️', color: '#fd7e14',
+            countdown: deadline, message: inWindow ? '还需再打一次卡' : '今天只有一次打卡记录'
         });
         return result;
     }
 
     Object.assign(result, {
-        status: isBad ? '打卡无效·待二次打卡' : '待二次打卡',
-        icon: isBad ? '⚠️' : '⏱️', color: '#fd7e14',
-        countdown: { targetTime: hardTarget },
-        message: [invalidNote, '早打卡规定 7:45 前完成'].filter(Boolean).join('<br>')
+        status: '未打卡', icon: '⚪', color: '#6c757d',
+        countdown: deadline,
+        message: nowMs < startMs ? `${MORNING_WINDOW.from} 开始打卡` : (inWindow ? '可以前往打卡' : '')
     });
     return result;
 }
 
+// 课外打卡：8:00 - 22:00
+const EXTRA_WINDOW = { start: 8 * 60, end: 22 * 60, label: '22:00', from: '8:00' };
+
 function analyzeExtraCheckin(doc) {
     const result = {
         type: 'extra', name: '课外打卡',
-        status: '', time: null, countdown: null, tag: '',
+        status: '', time: null, countdown: null, times: null,
         message: '', icon: '', color: ''
     };
 
-    const tagEl = doc.querySelector('.tag.ok, .tag.bad, .tag.quiet');
-    const statusClass = tagEl?.className || '';
-    const tagText = (tagEl?.textContent || '').trim();
-    const isBad = statusClass.includes('bad');
-    const isOk = statusClass.includes('ok');
-
-    if ((isOk || isBad) && tagText) result.tag = tagText;
-
-    const times = (doc.querySelector('p.meta')?.textContent || '').match(/\d{2}:\d{2}:\d{2}/g) || [];
-
-    const distinct = [...new Set(times)];
-
-    if (distinct.length === 0) {
-        const emptyText = (doc.querySelector('p.empty')?.textContent || '').trim();
-        Object.assign(result, {
-            status: '未打卡', icon: '⚪', color: '#6c757d',
-            message: emptyText
-        });
-        return result;
-    }
-
-    const whenText = doc.querySelector('.when')?.textContent.trim() || '';
-    const dateMatch = whenText.match(/\d{4}-\d{2}-\d{2}/);
-    result.date = dateMatch ? dateMatch[0] : (whenText || '无数据');
-
-    if (!isBad && distinct.length >= 2) {
-        Object.assign(result, { status: '打卡成功', times: distinct, icon: '✅', color: '#28a745' });
-        return result;
-    }
-
-    result.time = distinct[0];
-    const start = new Date();
-    const [h, m, s] = distinct[0].split(':').map(Number);
-    start.setHours(h, m, s, 0);
-
+    const rawTimes = (doc.querySelector('p.meta')?.textContent || '').match(/\d{2}:\d{2}:\d{2}/g) || [];
+    const times = [...new Set(rawTimes)];          // 两次时间相同 = 第一次打卡
     const nowMs = Date.now();
-    const softTarget = start.getTime() + 30 * 60000;
-    const hardTarget = start.getTime() + 50 * 60000;
-    const invalidNote = isBad
-        ? `⚠️ 站点判定「${escapeHtml(tagText || '无效')}」，这次打卡不算`
-        : '';
+    const startMs = atToday(EXTRA_WINDOW.start);
+    const endMs = atToday(EXTRA_WINDOW.end);
+    const inWindow = nowMs >= startMs && nowMs < endMs;
+    const deadline = inWindow ? { targetTime: endMs, caption: `${EXTRA_WINDOW.label} 截止` } : null;
 
-    if (nowMs >= hardTarget) {
+    if (times.length > 0) {
+        const whenText = (doc.querySelector('.when')?.textContent || '').trim();
+        const dateMatch = whenText.match(/\d{4}-\d{2}-\d{2}/);
+        result.date = dateMatch ? dateMatch[0] : whenText;
+    }
+
+    // 只有三种状态：未打卡 / 打过一次卡 / 打卡成功
+    if (times.length >= 2) {
+        Object.assign(result, { status: '打卡成功', times, icon: '✅', color: '#28a745' });
+        return result;
+    }
+
+    if (times.length === 1) {
         Object.assign(result, {
-            status: '今日打卡失败', message: isBad ? '打卡被判定无效，且已超时' : '明天再来吧',
-            icon: '❌', color: '#dc3545'
+            status: '打过一次卡', time: times[0], icon: '⏱️', color: '#fd7e14',
+            countdown: deadline, message: inWindow ? '还需再打一次卡' : '今天只有一次打卡记录'
         });
         return result;
     }
 
-    if (nowMs < softTarget) {
-        Object.assign(result, {
-            status: isBad ? '无效·待二次打卡' : '待二次打卡', icon: '⏱️', color: '#ffc107',
-            countdown: { softTarget, targetTime: hardTarget },
-            message: [invalidNote, '倒计时结束后前往二次打卡'].filter(Boolean).join('<br>')
-        });
-    } else {
-        Object.assign(result, {
-            status: isBad ? '无效·即将超时' : '即将超时', icon: '⚠️', color: '#fd7e14',
-            countdown: { softTarget: null, targetTime: hardTarget },
-            message: [invalidNote, '请在倒计时结束前完成二次打卡'].filter(Boolean).join('<br>')
-        });
-    }
+    Object.assign(result, {
+        status: '未打卡', icon: '⚪', color: '#6c757d',
+        countdown: deadline,
+        message: nowMs < startMs ? `${EXTRA_WINDOW.from} 开始打卡` : (inWindow ? '可以前往打卡' : '')
+    });
     return result;
 }
 
@@ -455,10 +440,6 @@ function render() {
 function generateCheckinHTML(checkin) {
     let html = `<div><h3 style="color: #333;">【${checkin.name}】</h3>`;
 
-    if (checkin.type === 'morning' && checkin.currentTime) {
-        html += `<p style="color: #666;">🕐 当前时间: ${checkin.currentTime}</p>`;
-    }
-
     if (checkin.type === 'extra' && checkin.date) {
         html += `<p style="color: #666;">📅 日期: <strong>${checkin.date}</strong></p>`;
     }
@@ -472,10 +453,6 @@ function generateCheckinHTML(checkin) {
         html += `<p style="color: #666;">🕐 时间: <strong>${checkin.times[0]} - ${checkin.times[1]}</strong></p>`;
     }
 
-    if (checkin.tag) {
-        html += `<p style="color: #666;">🏷️ 站点判定: <strong>${escapeHtml(checkin.tag)}</strong></p>`;
-    }
-
     html += `<p style="color: ${checkin.color}; font-weight: bold;">
         ${checkin.icon} 状态: ${checkin.status}
     </p>`;
@@ -485,15 +462,17 @@ function generateCheckinHTML(checkin) {
         html += `
             <div class="checkin-countdown" style="margin-top: 10px; padding: 12px; background: ${cd.bg}; border-radius: 8px; text-align: center;">
                 <span style="font-size: clamp(20px, 7vw, 28px); font-weight: bold; color: ${cd.color};">${cd.text}</span>
+                ${cd.caption ? `<span style="display: block; margin-top: 4px; font-size: 12px; color: #8a8f94;">${escapeHtml(cd.caption)}</span>` : ''}
             </div>
         `;
     }
 
-    if (checkin.message && checkin.status !== '打卡成功' && checkin.status !== '今日打卡成功') {
+    if (checkin.message && checkin.status !== '打卡成功') {
         html += `<p style="color: #666;">💡 ${checkin.message}</p>`;
     }
 
-    html += `<p style="color: #666;">📊 成功: <strong>${checkin.success}</strong> 次 | 剩余: <strong>${checkin.remain}</strong> 次</p>`;
+    const counted = (checkin.todayCounted || checkin.historyHasToday) ? '（含今日）' : '';
+    html += `<p style="color: #666;">📊 成功: <strong>${checkin.success}</strong> 次${counted} | 剩余: <strong>${checkin.remain}</strong> 次</p>`;
     html += `</div>`;
 
     return html;
@@ -503,25 +482,22 @@ function countdownStyle(cd) {
     const now = Date.now();
 
     if (now >= cd.targetTime) {
-        return { bg: '#f8d7da', color: '#721c24', text: '❌ 已超时' };
+        return { bg: '#f8d7da', color: '#721c24', text: '❌ 已超时', caption: '' };
     }
 
-    const inWait = cd.softTarget != null && now < cd.softTarget;
-    const target = inWait ? cd.softTarget : cd.targetTime;
-    const left = target - now;
-    const mm = Math.floor(left / 60000);
+    const left = cd.targetTime - now;
+    const hh = Math.floor(left / 3600000);
+    const mm = Math.floor((left % 3600000) / 60000);
     const ss = Math.floor((left % 60000) / 1000);
-    const text = `⏱️ ${pad2(mm)}:${pad2(ss)}`;
+    // 超过 1 小时带上小时，避免「14:05」被看成下午两点
+    const text = `⏱️ 剩余 ${hh > 0 ? `${hh}:${pad2(mm)}` : pad2(mm)}:${pad2(ss)}`;
+    const urgent = left <= 5 * 60000;
 
-    if (inWait) {
-        return { bg: '#fff3cd', color: '#856404', text };
-    }
-
-    const urgent = left <= 2 * 60000;
     return {
         bg: urgent ? '#ffe0b2' : '#fff3cd',
         color: urgent ? '#e65100' : '#856404',
-        text
+        text,
+        caption: cd.caption || ''
     };
 }
 
